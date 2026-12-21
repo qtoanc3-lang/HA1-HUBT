@@ -302,6 +302,7 @@
                 <span id="qAudioHint" class="text-[11px] text-slate-500 dark:text-slate-400">Phím S để phát/tạm dừng</span>
               </div>
               <div class="flex flex-wrap items-center gap-1">
+                <button type="button" id="btnAudioPlayToggle" class="px-2.5 py-0.5 rounded-md text-[11px] font-bold border border-indigo-600 bg-indigo-600 text-white hover:bg-indigo-700">▶ Phát</button>
                 <button type="button" data-rate="0.75" class="audio-rate-btn px-2 py-0.5 rounded-md text-[11px] font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-indigo-100">0.75x</button>
                 <button type="button" data-rate="1" class="audio-rate-btn px-2 py-0.5 rounded-md text-[11px] font-bold border border-indigo-500 bg-indigo-600 text-white">1x</button>
                 <button type="button" data-rate="1.25" class="audio-rate-btn px-2 py-0.5 rounded-md text-[11px] font-bold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-indigo-100">1.25x</button>
@@ -878,9 +879,46 @@ function startExam(overrideQuestions = null, customLabel = null, overrideFb = nu
   renderPalette();
 }
 
+const AUDIO_BLOB_CACHE = {};
+function getAudioPlayableSrc(q) {
+  if (!q || !q.audio) return '';
+  if (!q.audio.startsWith('data:')) return q.audio;
+  if (AUDIO_BLOB_CACHE[q.id]) return AUDIO_BLOB_CACHE[q.id];
+  try {
+    const parts = q.audio.split(',');
+    const mimeMatch = parts[0].match(/data:([^;]+);/);
+    const mime = mimeMatch ? mimeMatch[1] : 'audio/mpeg';
+    const bin = atob(parts[1]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mime });
+    const url = URL.createObjectURL(blob);
+    AUDIO_BLOB_CACHE[q.id] = url;
+    return url;
+  } catch (e) {
+    return q.audio;
+  }
+}
+
+function hydrateSessionQuestions(qs) {
+  const byId = {};
+  for (const orig of ALL_QUESTIONS) byId[orig.id] = orig;
+  return qs.map(q => {
+    const orig = byId[q.id];
+    if (!orig) return q;
+    return {
+      ...q,
+      audio: orig.audio || q.audio || null,
+      audioType: orig.audioType || q.audioType || null,
+      transcript: orig.transcript || q.transcript || null,
+    };
+  });
+}
+
 function resumeSavedExam() {
   const saved = safeGetStorage(STORAGE_KEYS.active, null);
   if (!saved || !saved.questions?.length) return;
+  saved.questions = hydrateSessionQuestions(saved.questions);
   state.exam = saved;
   state.paused = false;
   showView('viewExam');
@@ -891,7 +929,14 @@ function resumeSavedExam() {
 
 function saveActiveExam() {
   if (!state.exam) return;
-  safeSetStorage(STORAGE_KEYS.active, state.exam);
+  const lite = {
+    ...state.exam,
+    questions: state.exam.questions.map(q => {
+      const { audio, ...rest } = q;
+      return rest;
+    }),
+  };
+  safeSetStorage(STORAGE_KEYS.active, lite);
 }
 
 function startTimer() {
@@ -989,9 +1034,12 @@ function renderExamQuestion() {
       badge.textContent = '🎙️ Giọng AI Anh-Anh (2 vai)';
       badge.className = 'px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-600 text-white';
     }
+    const playToggleBtn = document.getElementById('btnAudioPlayToggle');
     if (!isSameAudioQ) {
-      audioEl.src = q.audio;
+      audioEl.src = getAudioPlayableSrc(q);
       audioEl.dataset.qid = q.id;
+      audioEl.load();
+      if (playToggleBtn) playToggleBtn.textContent = '▶ Phát';
     }
     audioEl.playbackRate = state.audioRate || 1;
     audioEl.loop = !!state.audioLoop;
@@ -1465,6 +1513,26 @@ function bindEvents() {
       });
     });
   });
+  const qAudioElInit = document.getElementById('qAudioEl');
+  const btnAudioPlayInit = document.getElementById('btnAudioPlayToggle');
+  if (qAudioElInit && btnAudioPlayInit) {
+    const syncPlayBtn = () => {
+      btnAudioPlayInit.textContent = qAudioElInit.paused ? '▶ Phát' : '⏸ Tạm dừng';
+    };
+    btnAudioPlayInit.addEventListener('click', () => {
+      if (qAudioElInit.paused) {
+        qAudioElInit.playbackRate = state.audioRate || 1;
+        qAudioElInit.play().catch(() => {
+          showToast('Hãy bấm trực tiếp nút Play trên thanh audio để nghe.', 'warn');
+        });
+      } else {
+        qAudioElInit.pause();
+      }
+    });
+    qAudioElInit.addEventListener('play', syncPlayBtn);
+    qAudioElInit.addEventListener('pause', syncPlayBtn);
+    qAudioElInit.addEventListener('ended', syncPlayBtn);
+  }
   document.getElementById('btnAudioLoop').addEventListener('click', () => {
     state.audioLoop = !state.audioLoop;
     const el = document.getElementById('qAudioEl');
